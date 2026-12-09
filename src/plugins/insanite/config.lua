@@ -65,11 +65,10 @@ _G.INSANITE_DEFAULTS = {
     maxTrim = 0.25,           -- per-reactor ratio correction; 0 = strictly locked ratio
     trimGain = 0.25,
     overflowBlocks = 4,       -- a waste this far above target stops the plant (blocked downstream)
-    -- "stock" reactors (rodControl = "stock" in /insanite.conf) burn outside the lock: flat out
-    -- (or at stockMaxBurn) until ME holds stockCaps of their waste, then stop until ME has
-    -- dropped stockTaperPct below the cap. They also stop while ME holds less of their fuel than
-    -- stockFuelFloor (set per pool in /insanite.conf, e.g. 200000 uranium ingots).
-    stockTaperPct = 10,
+    -- "stock" reactors (rodControl = "stock" in /insanite.conf) burn outside the lock, for energy
+    -- and surplus waste: flat out (or at stockMaxBurn), however much of their waste ME holds.
+    -- They only stop while ME holds less of their fuel than stockFuelFloor (set per pool in
+    -- /insanite.conf, e.g. 200000 uranium ingots).
     stockFuelResumePct = 5,   -- after stopping at stockFuelFloor, resume once ME fuel is this % above it
     rodTau = 5,               -- seconds for the rods to settle on a new target
     rodKi = 5,                -- start-up step (rod-%/s) before the burn-per-% estimate exists

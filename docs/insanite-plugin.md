@@ -8,12 +8,12 @@ controlling three things:
    operations.
 2. **How fast the four reactors burn.** Only the burn rate: **reactor fuel is fed by your own ME
    importer**, never by the plugin.
-   - **R5 and R7 are locked together:** one common rate, split in exact recipe ratio, set by the
-     kit reserve.
-   - **R6 + R8 burn uranium ingots and are a "stock" pool, outside the lock.** They burn flat out
-     until ME holds a configured amount of cyanite (`stockCaps.cyanite`, default 4096), giving you
-     energy and spare cyanite, and stop while ME holds fewer than `stockFuelFloor.cyanite`
-     (200,000) uranium ingots. The rest of the plant draws on that cyanite as it needs.
+   - **All four are locked together:** one common rate, split in exact recipe ratio, set by the
+     kit reserve. R6 and R8 burn blutonium (one magentite pool) and R5 and R7 burn verderium (one
+     rossinite pool); each pool's share is split evenly between its two reactors.
+   - **Other modes stay available per reactor:** `"stock"` (outside the lock, flat out for energy
+     and surplus waste, stopping only under a fuel floor) and `"power"` (the core's energy-demand
+     control). See "Reactors" below.
 3. **Two AE2 craft requests, and nothing else:** liquid cyanite (from cyanite ingots) and liquid
    magentite (from magentite ingots). Each is requested only while ME holds
    less than its target, and only if `autocraft` in `/insanite.conf` allows it. Crafting the
@@ -40,21 +40,21 @@ All numbers are derived at boot from the recipe table in `config.lua`, starting 
 | 1 cyanite ingot → 1 B liquid cyanite | AE2 craft | 32 crafts |
 | 1 magentite ingot → 1 B liquid magentite | AE2 craft | 16 crafts |
 | verderium → rossinite (fluid) | Reactor 7 | 24 B burned |
-| blutonium → magentite (ingots) | Reactor 5 | 16 ingots burned |
-| uranium → cyanite (ingots) | Reactors 6 + 8 (stock pool) | 216 ingots' worth; they burn more to fill the cyanite cap |
+| blutonium → magentite (ingots) | Reactors 5 + 6 + 8 (one pool) | 16 ingots burned, a third each |
 
 Extreme Reactors burns uranium ingots exactly like yellorium. ATM10 replaces the fluidizer's
 verderium recipe (2 yellorium ingots + 1 blutonium in the base mod) with 2 uranium ingots +
 1 blutonium (`kubejs/server_scripts/mods/ExtremeReactors/Recipes.js`), so no yellorium is used
 anywhere.
 
-Raw inputs per block: **240 uranium ingots** (216 burned by reactors 6 + 8, 24 into the fluidizer
-for verderium), **128 benitoite, 92 B water**, and 1 netherite block, which AE2 crafts itself.
+Raw inputs per block: **216 cyanite** (184 for blutonium, 32 for liquid cyanite; no reactor makes
+cyanite, so it all comes from your MA crops), **24 uranium ingots** (into the fluidizer for
+verderium), **128 benitoite, 92 B water**, and 1 netherite block, which AE2 crafts itself.
 
 **Inputs, by how they reach ME** (`config.lua`, overridable in `/insanite.conf`):
 
 - **Raw stock, not craftable:** benitoite, uranium and water (nothing here makes them), plus
-  **cyanite** (`rawResources`: R6 + R8 still make some, but your MA crops supply it). Recipes and
+  **cyanite** (`rawResources`: your MA crops supply it, and no reactor makes it). Recipes and
   AE2 crafts wait until ME holds them. The status screen lists them as `raw`, red under one
   block's worth, and a slowdown names them as the cause when they run out
   (`Blocked: blutonium needs cyanite`).
@@ -132,35 +132,44 @@ up to whole operations.
 None of this touches your ME importers: holds are only the plugin's own planning, nothing in ME
 is locked, and the importers can take anything at full speed.
 
-## Reactors: one locked rate, plus a stock pool
+## Reactors: one locked rate (stock and power optional)
 
-Reactors that make the same waste form a **pool**: R6 + R8 (cyanite), R5 (magentite),
-R7 (rossinite). Each reactor's `rodControl` decides how its pool runs:
+Reactors that make the same waste form a **pool**: R6 + R8 (magentite), R5 + R7 (rossinite).
+Every reactor in a pool must have the same `rodControl` (the config check refuses a pool that
+mixes `"stock"` and `"ratio"`); `"power"` members are simply left out of the pool's split. Their
+waste still lands in ME, though, so a busy `"power"` reactor beside ratio reactors pushes that
+waste over target, and trim and the overflow guard slow the plant to compensate.
+Each reactor's `rodControl` decides how it runs:
 
-| `rodControl` | Pool | Behaviour |
+| `rodControl` | Used by | Behaviour |
 | --- | --- | --- |
-| `ratio` | R5, R7 | Locked: burns exactly its recipe share of the common plant rate |
-| `stock` | R6 + R8 | Outside the lock: fills ME with its waste up to `stockCaps` |
-| `power` | — | Left on the core's energy-demand control |
+| `ratio` | R5, R6, R7, R8 | Locked: burns exactly its recipe share of the common plant rate |
+| `stock` | — (optional) | Outside the lock: burns flat out for energy and surplus waste; stops only under `stockFuelFloor` |
+| `power` | — (optional) | Left on the core's energy-demand control |
 
-### Stock pool (R6 + R8 → cyanite)
+### Stock pools (optional)
 
-- **Filling:** below the cap, R6 and R8 burn flat out. With `stockMaxBurn.cyanite = N`, they burn
-  N mB/t together instead, split evenly unless one is at its max.
-- **At the cap** (`stockCaps.cyanite`, ingots) they stop. They restart once ME has dropped
-  `stockTaperPct` (10%) below the cap, so they don't flicker on and off.
-- **Fuel floor:** your importer feeds them uranium straight from ME, so they stop whenever ME
-  holds fewer than `stockFuelFloor.cyanite` uranium ingots (200,000 in `/insanite.conf`). They
-  resume `stockFuelResumePct` (5%) above it, at 210,000. The fluidizer uses that same uranium,
-  so the floor also keeps it supplied. The status line then reads
+A pool whose reactors are all `"stock"`, e.g. two uranium reactors making surplus cyanite:
+
+- **Burning:** they burn flat out. With `stockMaxBurn.<waste> = N`, they burn N mB/t together
+  instead, split evenly unless one is at its max.
+- **No waste cap:** however much of their waste piles up in ME, they keep burning. They're there
+  for energy and surplus, so the waste in ME never stops them. (Older versions stopped at
+  `stockCaps`; a leftover `stockCaps` block in `/insanite.conf` now only gives a warning.)
+- **Fuel floor (required):** your importer feeds them straight from ME, so they stop whenever ME
+  holds less of their fuel than `stockFuelFloor.<waste>` (e.g. `cyanite = 200000` uranium
+  ingots), and resume `stockFuelResumePct` (5%) above it. The status line then reads
   `stopped: ME uranium … is under the 200000 floor (resumes at 210000)`.
-- **Outside the safeguards meant for the lock:** the overflow guard ignores cyanite (a full cap is
-  the point, not a blockage), it isn't part of the slowest-reactor limit, and it has no `dev`
-  value. The only alert it raises is running out of fuel while filling.
-- **Status screen:** a `Stock R6+R8 -> cyanite 1758/4096: filling` line, cyanite shown as
-  `cap 4096`, and stock reactors in cyan with `max` as their target.
+- **Outside the safeguards meant for the lock:** the overflow guard ignores their waste (a surplus
+  is the point, not a blockage), they aren't part of the slowest-reactor limit, and they have no
+  `dev` value. The only alert they raise is running out of fuel while burning.
+- **Status screen:** a `Stock R6+R8 (uranium) -> cyanite 35983 in ME: burning` line, the waste
+  shown as `surplus`, and stock reactors in cyan with `max` as their target.
+- **Fuel that the plant also makes** (blutonium) is a poor fit: the plant only keeps about two
+  blocks' worth in ME, so a floor above that never lets them start, and one below it lets them
+  burn what the recipes need.
 
-### Locked pools (R5, R7)
+### Locked pools (R6 + R8, R5 + R7)
 
 ```
 demand     = clamp(demandGain × (stockBlocks − finished kit in ME), 0, 1)
@@ -172,9 +181,10 @@ trim_p     = clamp(1 + trimGain × (stockBlocks − its waste in ME), 1 − maxT
 - **The reserve drives the rate.** "Finished kit" is the smaller of insanite ÷ 8 and inanite ÷ 8.
   When you craft blocks and the kit drops, the plant speeds up. Full speed is reached once the kit
   is a block or more short. When the kit is back at `stockBlocks`, all four reactors stop.
-- **Locked ratio.** Each ratio pool gets the same plant rate times its fuel per block: R5 : R7 =
-  16 : 24 mB of fuel, about 2.3 : 3.5 mB/t at max pace. If you set R6 + R8 back to `ratio`, they
-  join the lock at 216 per block (about 31.2 mB/t between them).
+- **Locked ratio.** Each ratio pool gets the same plant rate times its fuel per block: magentite
+  pool : rossinite pool = 16 : 24 mB of fuel. At the plugin's max pace (with the AE2 blutonium
+  reprocessor) that's about 5.6 mB/t of blutonium for R6 + R8 (2.8 each) against 8.4 mB/t of
+  verderium for R5 + R7 (4.2 each).
 - **Inside a pool** with several reactors, the target is split evenly. A member that can't reach
   its share is held at its maximum, and the others take the rest.
 - **The slowest ratio pool sets the pace for all ratio pools.** If a reactor's rods are fully out for
@@ -182,9 +192,9 @@ trim_p     = clamp(1 + trimGain × (stockBlocks − its waste in ME), 1 − maxT
   Once every member of a pool is at its max, the plant rate drops so the pool's target equals its
   combined max, and the other pools drop with it. This works in both directions. While a reactor
   keeps up, its recorded max is raised 2% per cycle so the plant probes back up. It's forgotten
-  once its rods are back above 20%. The status screen names the limit, e.g. `R5 max burn` or
-  `R6+R8 max burn`.
-- **Trim (±25%).** This only corrects leftover imbalances, such as a pre-existing cyanite
+  once its rods are back above 20%. The status screen names the limit, e.g. `R6+R8 max burn`
+  or `R5+R7 max burn`.
+- **Trim (±25%).** This only corrects leftover imbalances, such as a pre-existing magentite
   surplus. Set `maxTrim = 0` for a strictly locked ratio.
 - **Overflow guard.** If one reactor's waste piles up above `stockBlocks` (something downstream is
   blocked, e.g. no benitoite), the whole plant slows. It reaches a full stop at
@@ -283,19 +293,19 @@ can fire twice.
 
 | Button (gray = running) | When tapped (orange) | What it stops |
 | --- | --- | --- |
-| `[ STOP R5+R7 ]` | `[ R5+R7 STOPPED - START ]` | Every `"ratio"` reactor (R5 + R7) held at **exactly 100% rods**. R6 + R8 (`"stock"`) keep running exactly as before, cap and uranium floor included. |
+| `[ STOP R5+R6+R7+R8 ]` | `[ R5+R6+R7+R8 STOPPED - START ]` | Every `"ratio"` reactor (all four) held at **exactly 100% rods**. Any `"stock"` reactors keep running exactly as before, fuel floor included. |
 | `[ STOP MACHINES + CRAFTS ]` | `[ MACHINES STOPPED - START ]` | **Nothing goes into the reprocessor or fluidizer**, not even the stall top-ups, and **no AE2 crafts** are requested. A batch already inside finishes on its own; a half-loaded machine waits. |
 
 - **The reactor stop always holds.** It doesn't depend on the ME Bridge or on the plugin's cycle:
-  if the bridge disappears or a cycle errors, R5 + R7 stay fully in instead of falling back to the
+  if the bridge disappears or a cycle errors, the ratio reactors stay fully in instead of falling back to the
   core's energy control after `rodStaleSeconds`. When a reactor reconnects (the core builds a
   fresh reactor object with its energy law), the stop is re-applied on that same event.
 - **AE2 crafts** (liquid cyanite, liquid magentite) stop with the machines button, and the recipes
   read `crafts stopped`. The reactor button doesn't affect them.
 - **Your ME importers** are untouched by both.
-- **No alarms of their own:** while either stop is on there are no slowdown alerts, and R5 + R7
-  raise no off-target alerts while stopped. The screen shows an orange line for each stop that's
-  on, recipes read `reprocessor loading stopped` (crafts: `crafts stopped`), and R5 + R7 read
+- **No alarms of their own:** while either stop is on there are no slowdown alerts, and the ratio
+  reactors raise no off-target alerts while stopped. The screen shows an orange line for each stop that's
+  on, recipes read `reprocessor loading stopped` (crafts: `crafts stopped`), and the ratio reactors read
   `stopped (rods in)`.
 - **Survives reboots:** saved in `/insanite/paused` (`pauseFile`). Without a status monitor there
   are no buttons: delete that file and reboot to start everything again.
@@ -331,20 +341,20 @@ In simulation, a healthy plant never dips more than about 22% below the asked pa
 swings). That's why the slowdown alert starts at 25%: it doesn't trip in normal running, and a real
 blockage trips it straight away.
 
-**Deviation column.** Each reactor's `dev` is its burn pace compared with the reference reactor
-(`referenceReactor`, default R6), in recipe ratio: `dev = (burn ÷ fuel per block) ÷ (R6's) − 1`.
+**Deviation column.** Each reactor's `dev` is its pool's burn pace compared with the reference
+reactor's pool (`referenceReactor`, R5 in the repo's config, so the R5 + R7 pool), in recipe ratio:
+`dev = (pool burn ÷ fuel per block) ÷ (R5+R7's) − 1`.
 0% means exactly in ratio. Trim moves this on purpose, so the line under the table lists what trim
-alone accounts for (e.g. `R5 -40%`). A `!` and orange text mark a reactor that is off by more than
-trim explains. If R6 isn't burning, the first burning reactor becomes the reference.
+alone accounts for (e.g. `R6+R8 -40%`). A `!` and orange text mark a reactor that is off by more than
+trim explains. If R5's pool isn't burning, the first burning pool becomes the reference.
 
 ## In-world setup checklist
 
-1. **Reactor fuel comes from your own ME importer** (not the plugin): uranium ingots into
-   reactors 6 and 8, blutonium ingots into 5, liquid verderium into 7.
+1. **Reactor fuel comes from your own ME importer** (not the plugin): blutonium ingots into
+   reactors 6 and 8, liquid verderium into 5 and 7.
 2. **Waste outlets** (a reactor holds one fuel type at a time):
-   - Reactors 6 and 8 (uranium): Solid Access Port **outlet** → cyanite ingots.
-   - Reactor 5 (blutonium): Solid Access Port **outlet** → magentite ingots.
-   - Reactor 7 (verderium): Fuel Injection Port **outlet** → rossinite fluid.
+   - Reactors 6 and 8 (blutonium): Solid Access Port **outlet** → magentite ingots.
+   - Reactors 5 and 7 (verderium): Fuel Injection Port **outlet** → rossinite fluid.
 3. **Outputs back to ME.** Reactor outlets, the Reprocessor Output Port and the Fluidizer Output
    Port must end up in ME. Either pipe or import-bus them, or put them on the wired network and set
    `outlet` / `machines.<name>.output` so the plugin empties them.
@@ -367,8 +377,8 @@ trim explains. If R6 isn't burning, the first burning reactor becomes the refere
 6. **Nothing else may feed** the shared reprocessor or fluidizer injectors. The reprocessor's single
    fluid injector is shared by water, liquid cyanite, liquid magentite and rossinite, so water must
    come from ME too.
-7. **ME stock**: uranium ingots (over the 200,000 floor for R6 + R8 to run), water, benitoite
-   crystals (mined) and cyanite (MA crops); for the netherite blocks, a pattern AE2 can use plus
+7. **ME stock**: uranium ingots (for the fluidizer), water, benitoite crystals (mined) and
+   cyanite (MA crops: no reactor makes it); for the netherite blocks, a pattern AE2 can use plus
    what it needs (netherite ingots).
 8. **Power.** The four reactors no longer follow energy demand. They stop when the kit is full.
    If your base depends on one of them for power, set that reactor's `rodControl = "power"` (it
@@ -395,9 +405,8 @@ The repo's `insanite.conf` is your current in-game setup:
 | `machines.reprocessor.ports` | `solid` = `…reprocessorwasteinjector_0`, `fluid` = `…reprocessorfluidinjector_0` | The two injectors |
 | `machines.fluidizer.ports` | `a` = `…fluidizersolidinjector_0`, `b` = `…_1` | `a` gets uranium, `b` blutonium |
 | `machines.<name>.output` | `false` | Output port for the plugin to empty into ME (`false` = piped/bused) |
-| `reactors[id]` | 5 blutonium→magentite (`ratio`), 6 and 8 uranium→cyanite (`stock`), 7 verderium→rossinite (`ratio`, liquid in and out); all `outlet = false` | Every factory reactor (no `inlet`: your ME importer feeds them) |
-| `stockCaps` | `cyanite = 4096` | How much of each stock pool's waste to keep in ME (ingots, or mB for fluids) |
-| `stockFuelFloor` | `cyanite = 200000` | Each stock pool stops while ME holds less of its fuel than this (here uranium ingots) |
+| `reactors[id]` | 6 and 8 blutonium→magentite, 5 and 7 verderium→rossinite (liquid in and out); all `ratio`, all `outlet = false` | Every factory reactor (no `inlet`: your ME importer feeds them) |
+| `stockFuelFloor` | not set (commented example) | Required once a pool is `stock`: it stops while ME holds less of its fuel than this, e.g. `cyanite = 200000` uranium ingots |
 | `stockMaxBurn` | not set | Optional burn ceiling per stock pool, mB/t for all its reactors |
 | `autocraft` | `blutonium`, `cyanite_fluid`, `magentite_fluid`, `insanite_block` all `true` | Which of the four AE2 crafts may be requested; `blutonium = false` puts blutonium back on the shared reprocessor |
 
@@ -425,7 +434,7 @@ It catches, among others:
 | A craft that isn't allowed (including a leftover `yellorium = …` line) | `autocraft.yellorium: the plugin may only ask AE2 to craft cyanite_fluid, magentite_fluid. Remove that line; …` |
 | A liquid from two sources | `"cyanite_fluid" would come from both reactors["…_8"] (waste = "cyanite_fluid") and autocraft.cyanite_fluid. Pick one: …` |
 | Leftover `inlet` line | Warning only: `….inlet is no longer used (fuel is fed by your own ME importer, not the plugin). You can delete that line.` |
-| Stock pool without a cap | `stockCaps is missing: … stockCaps = { cyanite = 4096,   -- R6+R8 burn until ME holds this },` |
+| Leftover `stockCaps` block | Warning only: `stockCaps is no longer used: "stock" reactors never stop because their waste piles up in ME, …` |
 | Stock pool without a fuel floor | `stockFuelFloor is missing: … stockFuelFloor = { cyanite = 200000,   -- R6+R8 stop while ME holds less uranium than this (ingots) },` |
 | Half a pool in stock mode | `Reactors making "cyanite" disagree: R6 is "stock" but R8 is "ratio". … give them all the same rodControl.` |
 | Side instead of network name | `bridge = "bottom" is a side of the computer, not a network name … use … bridge = "me_bridge_2",` |
@@ -466,7 +475,6 @@ tuning key that isn't a setting (`Did you mean stockBlocks?`).
 | `rodStaleSeconds` | 60 | Revert to the core energy law if targets stop arriving |
 | `crafts.<name>` | see file | What one AE2 craft consumes (`inputs`) and makes (`outQty`); match your pattern |
 | `maxCraftItems` / `maxCraftFluid` | 64 / 16000 | Most ingots / mB per AE2 request |
-| `stockTaperPct` | 10 | A stock pool restarts once ME is this far below its cap |
 | `stockFuelResumePct` | 5 | After stopping at `stockFuelFloor`, a stock pool resumes once its fuel is this % above the floor |
 | `ejectWasteAbovePct` | 0 | >0 calls `doEjectWaste()` above this waste % |
 | `pauseFile` | `/insanite/paused` | Which stop buttons are on (exists while any is) |
@@ -479,7 +487,7 @@ A 4×4 Advanced Monitor fits it (about 45 lines, 79 characters wide). It shows:
 - **Stop buttons:** the top row (see "Stop buttons").
 - **Alert window** (only when there are alerts): over the bottom-right corner (see "Alerts").
 - **Header:** kit coverage, how many blocks you could craft right now, and the plant rate vs max
-  pace with what's limiting it (`kit reserve`, `kit full`, `R5 max burn`, `overflow rossinite`…).
+  pace with what's limiting it (`kit reserve`, `kit full`, `R5+R7 max burn`, `overflow rossinite`…).
 - **Resources:** ME stock, per-block need and coverage. Green = at target, orange = short, red =
   a raw input (benitoite, cyanite, uranium, water) under one block's worth. Netherite blocks
   aren't listed: AE2 crafts them.
@@ -530,6 +538,10 @@ lua test/insanite_sim.lua
 
 The test checks:
 
+Most sections run on `test/stock-plant.conf`, the earlier layout with R6 + R8 as a uranium
+`stock` pool, so stock mode and a two-reactor pool stay covered. The repo's own `insanite.conf`
+has a section of its own (below) and must pass the config check with no problems.
+
 - per-block amounts
 - the hook into the core `main()`
 - locked rate targets: ratio, full/empty kit, slowest-reactor cap in both directions, trim,
@@ -539,7 +551,7 @@ The test checks:
 - a 9-hour plant with a simulated player crafting blocks by hand. It asserts no AE2 calls, no
   recipe mixing or stuck batches, bounded reserves and fuel burned in recipe ratio, and that the
   kit refills and every reactor stops when crafting stops.
-- a weak blutonium reactor slowing R7 to match while the stock pool keeps filling cyanite
+- a weak blutonium reactor slowing R7 to match while the stock pool keeps making cyanite
 - stall repair after a reboot
 - nothing being fueled when the kit is already full
 - ratio deviation maths and reference fallback
@@ -550,12 +562,18 @@ The test checks:
   being mistaken for a max-burn limit
 - a healthy plant raising no alerts at all
 - an ME importer refuelling the reactors (the plugin never feeds fuel)
-- the stock pool: filling to its cap and no further, the restart gap, stopping under the 200k
-  uranium floor and resuming at 210k,
-  `stockMaxBurn`, not tripping the overflow guard, being left out of `dev`, burning more than the
-  lock would allow, filling regardless of a weak R5, and R5:R7 staying at 16:24
+- the stock pool: still burning flat out with 4M cyanite in ME, surplus piling up past the old
+  4096 cap, still burning with the kit full, stopping under the 200k uranium floor and resuming
+  at 210k, `stockMaxBurn`, not tripping the overflow guard, being left out of `dev`, burning more
+  than the lock would allow, running regardless of a weak R5, and R5:R7 staying at 16:24
 - ratio mode for R6 + R8 (still supported): the 216:16:24 lock end to end, an even split, and a
   weak R8 covered by R6 without slowing anything
+- the repo's plant: R6 + R8 form the magentite (blutonium) ratio pool and R5 + R7 the rossinite
+  (verderium) one (no cyanite pool, 24 uranium per block), each reactor gets half its pool's
+  share, and 4 hours end to end on the shipped file: an even split inside both pools, blutonium
+  pool : verderium pool at 16 : 24, AE2 crafting Insanite Blocks, no fault alerts; the config
+  check refuses R7 on `stock` beside a ratio R5, allows it on `power`, and only warns that
+  nothing makes cyanite when it isn't declared as supplied stock
 - batch loads: an input taken between reading ME and loading leaves the machine empty (no lone
   uranium in the fluidizer), and the scarcest input is loaded first
 - blutonium first for cyanite: one or two cyanite ingots are held from the liquid-cyanite craft

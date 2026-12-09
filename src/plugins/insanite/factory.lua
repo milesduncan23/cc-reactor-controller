@@ -12,7 +12,7 @@
 -- topped up to a whole number of operations (nothing is ever pulled back out).
 --
 -- Two stop buttons (top row of the status monitor), each on its own:
---   reactors: "ratio" reactors (R5 + R7) held at 100% rods; "stock" reactors (R6 + R8) keep running.
+--   reactors: "ratio" reactors (all four in the repo's plant) held at 100% rods; "stock" reactors keep running.
 --   machines: nothing loaded into the batch machines (not even stall top-ups) and no AE2 crafts.
 -- Both survive reboots (pauseFile).
 --
@@ -552,8 +552,8 @@ end
 
 --region stop buttons (status monitor)
 
--- Reactors the reactor stop holds: every "ratio" reactor. "stock" reactors (R6 + R8) keep
--- running and "power" reactors stay on the core's energy control.
+-- Reactors the reactor stop holds: every "ratio" reactor. "stock" reactors keep running and
+-- "power" reactors stay on the core's energy control.
 local function stoppableReactors()
     local out = {}
     for id, r in pairs(cfg.reactors or {}) do
@@ -771,14 +771,14 @@ local function buildAlerts(notes)
         if heldReactors[id] then
             trackSince[id] = nil -- stopped on purpose
         elseif e.stock then
-            -- Stock reactors burn flat out by design; only an empty tank while filling is a fault.
+            -- Stock reactors burn flat out by design; only an empty tank while burning is a fault.
             local pool = d and d.stockPools[r.pool]
             local info = reactorInfo[id] or {}
-            if pool and pool.state == "filling" and info.present and (info.fuelAmount or 0) < 1000 then
+            if pool and pool.state == "burning" and info.present and (info.fuelAmount or 0) < 1000 then
                 trackSince[id] = trackSince[id] or now()
                 if now() - trackSince[id] >= window then
-                    add("track:" .. id, string.format("%s out of fuel while filling %s to its cap (check its ME importer)",
-                        shortId(id), pool.waste))
+                    add("track:" .. id, string.format("%s out of fuel while burning %s for %s (check its ME importer)",
+                        shortId(id), pool.fuel, pool.waste))
                 end
             else
                 trackSince[id] = nil
@@ -955,13 +955,10 @@ local function buildStatus()
                 why = string.format("stopped: ME %s %s is under the %s floor (resumes at %s)",
                     (fdef.label or sp.fuel):lower(), fmtAmount(fdef, lastStock[sp.fuel]), fmtAmount(fdef, sp.reserve),
                     fmtAmount(fdef, sp.reserve * (1 + (cfg.stockFuelResumePct or 5) / 100)))
-            elseif sp.state == "at cap" then
-                why = "at cap, restarts below " .. fmtAmount(def, sp.restartAt)
             end
-            add(string.format("Stock %s (%s) -> %s %s/%s: %s%s", sp.label, sp.fuel, waste, fmtAmount(def, sp.have),
-                fmtAmount(def, sp.cap),
+            add(string.format("Stock %s (%s) -> %s %s in ME: %s%s", sp.label, sp.fuel, waste, fmtAmount(def, sp.have),
                 why, sp.maxBurn and string.format(" (max %.1f mB/t)", sp.maxBurn) or ""),
-                sp.state == "filling" and colors.cyan or colors.lightGray, nil, true)
+                sp.state == "burning" and colors.cyan or colors.lightGray, nil, true)
         end
     end
 
@@ -999,7 +996,7 @@ local function buildStatus()
             local cov = (lastProjected[res] or 0) / n
             local sp = produced and rateDetail and rateDetail.stockPools[res]
             local target = produced and string.format("%.1f/%g", cov, K) or "raw"
-            if sp then target = "cap " .. fmtAmount(def, sp.cap) end
+            if sp then target = "surplus" end
             local text = string.format("%-14s %8s %8s  %s", def.label or res,
                 fmtAmount(def, lastStock[res]), fmtAmount(def, n), target)
             local color = colors.white
@@ -1027,7 +1024,7 @@ local function buildStatus()
         end
     end
 
-    -- One row per reactor; reactors that make the same waste form a pool (e.g. R6+R8 -> cyanite)
+    -- One row per reactor; reactors that make the same waste form a pool (e.g. R6+R8 -> magentite)
     -- and share its trim and deviation.
     if cfg.blockCraft and cfg.resources[cfg.blockCraft] then
         local note = lastNotes["craft " .. cfg.blockCraft] or ""
@@ -1067,8 +1064,7 @@ local function buildStatus()
                     note = "energy control"
                 elseif sp then
                     dev = "stock"
-                    note = (sp.state == "filling") and "filling to cap"
-                        or (sp.state == "holding" and "stopped (fuel floor)" or sp.state)
+                    note = (sp.state == "holding") and "stopped (fuel floor)" or sp.state
                 elseif target <= 0 then
                     note = "idle (rate 0)"
                 end

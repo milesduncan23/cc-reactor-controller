@@ -7,8 +7,9 @@
 --
 --   "ratio"  Rods track a target fuel burn rate (mB/t) from InsanitePlanner.rateTargets: one
 --            common plant rate x this reactor's fuel per Insanite Block. Energy is a by-product.
---   "stock"  Same rod law, but the target comes from the reactor's stock pool (fill ME with its
---            waste up to a cap, flat out or at stockMaxBurn), outside the locked ratio.
+--   "stock"  Same rod law, but the target comes from the reactor's stock pool (flat out or at
+--            stockMaxBurn, for energy and surplus waste; stops only under its stockFuelFloor),
+--            outside the locked ratio.
 --   "power"  The core's energy law, sharing only the grid drain that "ratio"/"stock" reactors
 --            don't already cover with their by-product energy. Also used for reactors the
 --            plugin doesn't manage.

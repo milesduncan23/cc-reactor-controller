@@ -9,6 +9,10 @@
 -- stand-in core Reactor object whose updateRods the plugin replaces, and a fake AE2 that
 -- crafts liquid cyanite / liquid magentite over time and records ANY other craft
 -- request as a violation. A simulated player crafts Insanite Blocks out of ME by hand.
+--
+-- Two plant layouts: most sections run on test/stock-plant.conf (R6 + R8 burn uranium as a
+-- "stock" pool), so stock mode and a two-reactor pool stay covered; "the repo's plant" section
+-- runs the real insanite.conf (R6 + R8 burn blutonium and R5 + R7 verderium, two ratio pools).
 
 dofile("test/cc_stubs.lua")
 table.pack = table.pack or function(...) return { n = select("#", ...), ... } end
@@ -30,8 +34,11 @@ local function check(cond, msg)
 end
 
 -- The plant config shipped in the repo (= what /insanite.conf holds in game).
-local TEMPLATE_TEXT = io.open("insanite.conf"):read("a")
-local TEMPLATE = assert(load("return " .. TEMPLATE_TEXT, "=insanite.conf", "t", {}))()
+local REPO_TEXT = io.open("insanite.conf"):read("a")
+local REPO = assert(load("return " .. REPO_TEXT, "=insanite.conf", "t", {}))()
+-- The layout most tests run on: R6 + R8 as a uranium "stock" pool (see the file's header).
+local TEMPLATE_TEXT = io.open("test/stock-plant.conf"):read("a")
+local TEMPLATE = assert(load("return " .. TEMPLATE_TEXT, "=stock-plant.conf", "t", {}))()
 -- Most tests describe the shared reprocessor making blutonium itself (autocraft.blutonium =
 -- false); the AE2-driven blutonium reprocessor has its own section. D = defaults merged with that
 -- plant, i.e. the effective config.
@@ -213,7 +220,7 @@ local function newWorld(opts)
             self.setRodLevels(self.powerWant or 100)
         end,
     }
-    for rid, r in pairs(D.reactors) do
+    for rid, r in pairs(opts.reactors or D.reactors) do -- opts.reactors: another plant's layout
         local R = { fuel = 0, waste = 0, cap = 20000, rod = 100, maxBurn = maxBurn[rid], burnedTotal = 0,
             fuelId = id(r.fuel), fuelKind = D.resources[r.fuel].kind,
             wasteId = id(r.waste), wasteKind = D.resources[r.waste].kind,
@@ -529,13 +536,13 @@ end
 
 --region 3b. stock pool (R6 + R8 -> cyanite, outside the lock)
 
-print("stock pool: fills cyanite up to its cap, outside the locked ratio")
+print("stock pool: burns for energy and surplus cyanite, outside the locked ratio, never capped")
 do
     local model = InsanitePlanner.buildModel(D)
     local need, ops = InsanitePlanner.computeNeeds(model)
     local maxPace = InsanitePlanner.plantRate(D, model, ops)
     local FULL = InsanitePlanner.FULL_BURN
-    local cap = D.stockCaps.cyanite
+    local PILED = 4000000 -- far beyond any reserve: stock reactors must keep burning anyway
     local function stockAt(cyanite, uranium)
         local st = {}
         for res, n in pairs(need) do st[res] = D.stockBlocks * n end
@@ -545,16 +552,13 @@ do
     end
     local state = {}
     local t, d = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(100), maxPace, {}, state)
-    check(t[R6] == FULL and t[R8] == FULL and d.stockPools.cyanite.state == "filling",
-        "cyanite below its cap -> R6 and R8 burn flat out")
+    check(t[R6] == FULL and t[R8] == FULL and d.stockPools.cyanite.state == "burning",
+        "R6 and R8 burn flat out")
     check(d.pools.cyanite == nil and math.abs(t[R7] / t[R5] - 24 / 16) < 1e-9,
         "the locked ratio is now just R5:R7 = 16:24")
-    t, d = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(cap), maxPace, {}, state)
-    check(t[R6] == 0 and t[R8] == 0 and d.stockPools.cyanite.state == "at cap", "at the cap -> they stop")
-    t = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(cap * 0.95), maxPace, {}, state)
-    check(t[R6] == 0, "5% under the cap -> still stopped (no flicker)")
-    t = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(cap * 0.89), maxPace, {}, state)
-    check(t[R6] == FULL, "more than 10% under the cap -> burning again")
+    t, d = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(PILED), maxPace, {}, state)
+    check(t[R6] == FULL and t[R8] == FULL and d.stockPools.cyanite.state == "burning",
+        "4M cyanite piled up in ME -> still burning flat out (waste never stops them)")
     t, d = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(100, 150000), maxPace, {}, state)
     check(t[R6] == 0 and d.stockPools.cyanite.state == "holding" and d.stockPools.cyanite.reserve == 200000
         and d.stockPools.cyanite.fuel == "uranium",
@@ -567,9 +571,9 @@ do
     t = InsanitePlanner.rateTargets(capped, model, need, ops, stockAt(100), maxPace, { [R8] = 4 }, {})
     check(math.abs(t[R6] + t[R8] - 20) < 1e-9 and math.abs(t[R8] - 4) < 1e-9,
         "stockMaxBurn = 20 -> R6 + R8 burn 20 mB/t together (R8 at its max 4, R6 the rest)")
-    t, d = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(cap), maxPace, {}, {})
+    t, d = InsanitePlanner.rateTargets(D, model, need, ops, stockAt(PILED), maxPace, {}, {})
     check(d.rate == maxPace and d.limitKind ~= "overflow",
-        "a full cyanite cap (way over 2 blocks' worth) doesn't trip the overflow guard")
+        "4M surplus cyanite (way over 2 blocks' worth) doesn't trip the overflow guard")
     local dev = InsanitePlanner.deviations(D, d, { [R5] = t[R5], [R7] = t[R7], [R6] = 50, [R8] = 50 })
     check(dev.reactors[R6].stock and dev.reactors[R5].isRef and math.abs(dev.reactors[R7].dev) < 1e-9,
         "dev column: R5 is the reference, stock reactors are left out")
@@ -681,8 +685,8 @@ do
     check(raised["atcapacity:reprocessor"] ~= nil, "and named the reprocessor as its bottleneck: "
         .. tostring(raised["atcapacity:reprocessor"]))
     check(W.stats.badCrafts == 0 and W.stats.badFilters == 0, "AE2 only ever asked for the three allowed crafts, with typed filters")
-    check((W.peaks.cyanite or 0) >= D.stockCaps.cyanite and (W.peaks.cyanite or 0) <= D.stockCaps.cyanite + 64,
-        string.format("cyanite filled to its cap and no further (peak %d, cap %d)", W.peaks.cyanite or 0, D.stockCaps.cyanite))
+    check((W.peaks.cyanite or 0) > 4096,
+        string.format("surplus cyanite kept piling up past the old 4096 cap (peak %d)", W.peaks.cyanite or 0))
     check((W.stats.craftRequests[id("cyanite_fluid")] or 0) > 0 and (W.stats.craftRequests[id("magentite_fluid")] or 0) > 0,
         string.format("liquid cyanite (%.0fB) and liquid magentite (%.0fB) came from AE2 crafts",
             (W.stats.craftRequests[id("cyanite_fluid")] or 0) / 1000, (W.stats.craftRequests[id("magentite_fluid")] or 0) / 1000))
@@ -706,7 +710,8 @@ do
         check((W.peaks[res] or 0) <= limit, string.format("%-15s peak %-7s <= %s", res, tostring(W.peaks[res]), tostring(limit)))
     end
 
-    -- Player stops crafting: the kit fills to target and the reactors stop.
+    -- Player stops crafting: the kit fills to target and the locked reactors stop.
+    local stockBurned = W.reactors[R6].burnedTotal + W.reactors[R8].burnedTotal
     runWorld(W, 3 * 3600, nil, { continue = true })
     local d = InsaniteFactory.rateDetail()
     local kit = InsanitePlanner.kitCoverage(InsanitePlanner.buildModel(D), {
@@ -714,8 +719,9 @@ do
     check(kit >= D.stockBlocks - 0.15, string.format("kit refilled to %.2f of %d blocks", kit, D.stockBlocks))
     check(d.rate == 0 and d.limit == "kit full", "plant rate 0 once the kit is full")
     check(W.reactors[R5].rod >= 99.9 and W.reactors[R7].rod >= 99.9, "R5 and R7 rods fully inserted")
-    check(d.stockPools.cyanite.state == "at cap" and W.reactors[R6].rod >= 99.9,
-        "R6 + R8 stopped too, with cyanite at its cap")
+    check(d.stockPools.cyanite.state == "burning"
+        and W.reactors[R6].burnedTotal + W.reactors[R8].burnedTotal > stockBurned,
+        string.format("R6 + R8 kept burning with the kit full (cyanite in ME %d)", amount(W, "cyanite")))
 end
 
 print("weak blutonium reactor (1 mB/t max, needs 2.9): R7 slows to match; stock R6 + R8 don't")
@@ -734,7 +740,7 @@ do
     check(limitedTicks / cycles > 0.8, string.format("reactor 5 is the named limit %.0f%% of the time", 100 * limitedTicks / cycles))
     local ok, ratio = lockedRatioOk(W, 0.10)
     check(ok, "R5:R7 still in recipe ratio: " .. ratio)
-    check((W.peaks.cyanite or 0) >= D.stockCaps.cyanite, "R6 + R8 filled cyanite to its cap regardless (decoupled)")
+    check((W.peaks.cyanite or 0) > 4096, "R6 + R8 kept making surplus cyanite regardless (decoupled)")
     check(W.stats.mixed == 0 and W.stats.stuck == 0 and W.stats.badCrafts == 0, "no mixing, no stuck batches, no disallowed crafts")
 end
 
@@ -767,6 +773,76 @@ do
     local ok, ratio = burnRatioOk(W, 0.10)
     check(ok, "fuel burned cyanite:magentite:rossinite pools = " .. ratio .. " (recipe 216:16:24, within 10%)")
     check(math.abs(W.reactors[R6].burnedTotal / W.reactors[R8].burnedTotal - 1) < 0.15, "R6 and R8 shared the cyanite pool evenly")
+end
+
+--endregion
+
+--region 5b. the repo's plant (R6 + R8 burn blutonium, R5 + R7 verderium, all four in the ratio)
+
+print("the repo's plant: R6 + R8 burn blutonium and R5 + R7 verderium, two ratio pools locked together")
+do
+    local DR = InsaniteFactory.deepMerge(InsaniteFactory.deepMerge(INSANITE_DEFAULTS, {}), REPO)
+    local model, errors = InsanitePlanner.buildModel(DR)
+    check(#errors == 0, "repo insanite.conf builds (" .. table.concat(errors, "; ") .. ")")
+    local function membersOf(pool)
+        local out = {}
+        for _, rid in ipairs(pool and pool.members or {}) do out[#out + 1] = rid end
+        table.sort(out)
+        return table.concat(out, ",")
+    end
+    local mag, ros = model.pools.magentite, model.pools.rossinite
+    check(membersOf(mag) == table.concat({ R6, R8 }, ",") and mag and not mag.stock,
+        "R6 and R8 form the magentite (blutonium) pool, in the ratio")
+    check(membersOf(ros) == table.concat({ R5, R7 }, ",") and ros and not ros.stock,
+        "R5 and R7 form the rossinite (verderium) pool, in the ratio")
+    check(model.pools.cyanite == nil and InsanitePlanner.isRaw(model, "cyanite"),
+        "no reactor makes cyanite any more: it's raw stock (MA crops)")
+    local need, ops = InsanitePlanner.computeNeeds(model)
+    check(need.uranium == 24, "uranium per block: 24, only the fluidizer's (was 240 with R6 + R8 on uranium)")
+    check(need.blutonium == 92 and ops["reactors magentite"] == 16 and ops["reactors cyanite"] == nil,
+        "blutonium per block is still 92, of which the blutonium pool burns 16")
+    check(ops["reactors rossinite"] == 24, "the verderium pool burns 24 per block")
+
+    local maxPace = InsanitePlanner.plantRate(DR, model, ops)
+    local stock = {}
+    for res, n in pairs(need) do stock[res] = DR.stockBlocks * n end
+    stock.insanite, stock.inanite = 0, 0
+    local t = InsanitePlanner.rateTargets(DR, model, need, ops, stock, maxPace, {}, {})
+    check(t[R6] > 0 and math.abs(t[R8] / t[R6] - 1) < 1e-9,
+        string.format("R6 and R8 each get half the blutonium pool's share (%.2f mB/t each at max pace)", t[R6]))
+    check(t[R5] > 0 and math.abs(t[R7] / t[R5] - 1) < 1e-9,
+        string.format("R5 and R7 each get half the verderium pool's share (%.2f mB/t each at max pace)", t[R5]))
+    check(math.abs((t[R5] + t[R7]) / (t[R6] + t[R8]) - 24 / 16) < 1e-9, "blutonium pool : verderium pool = 16 : 24")
+
+    -- End to end on the repo's file as shipped: AE2 makes blutonium and the Insanite Blocks.
+    _G.__simClock = 0
+    local W = newWorld({ reactors = DR.reactors })
+    stockUp(W)
+    W.me.item[id("cyanite")] = 100000 -- MA crops: nothing in the plant makes cyanite now
+    W.me.item[id("benitoite")] = 100000 -- ~25 blocks/h with AE2 making blutonium: 10k won't last 4 h
+    local raised = {}
+    runWorld(W, 4 * 3600, {}, { plantText = REPO_TEXT, onCycle = function()
+        for _, a in ipairs(InsaniteFactory.alerts()) do raised[a.key] = a.text end
+    end })
+    local b5, b6, b7, b8 = W.reactors[R5].burnedTotal, W.reactors[R6].burnedTotal,
+        W.reactors[R7].burnedTotal, W.reactors[R8].burnedTotal
+    local function even(a, b) return a > 0 and b > 0 and math.abs(a / b - 1) < 0.15 end
+    check(even(b6, b8),
+        string.format("R6 and R8 shared the blutonium pool evenly (%.0f, %.0f blutonium)", b6 / 1000, b8 / 1000))
+    check(even(b5, b7),
+        string.format("R5 and R7 shared the verderium pool evenly (%.0f, %.0f B verderium)", b5 / 1000, b7 / 1000))
+    check(math.abs(((b5 + b7) / (b6 + b8)) / (24 / 16) - 1) <= 0.10,
+        string.format("fuel burned blutonium pool : verderium pool = %.0f:%.0f (recipe 16:24, within 10%%)",
+            (b6 + b8) / 1000, (b5 + b7) / 1000))
+    check((W.stats.craftRequests[id("insanite_block")] or 0) > 0,
+        string.format("AE2 crafted Insanite Blocks from the kit (%d)", W.stats.craftRequests[id("insanite_block")] or 0))
+    local faults = {}
+    for key, text in pairs(raised) do
+        if not key:find("^atcapacity:") then faults[#faults + 1] = text end
+    end
+    check(#faults == 0, "no fault alerts (" .. table.concat(faults, " | ") .. ")")
+    check(W.stats.mixed == 0 and W.stats.stuck == 0 and W.stats.badCrafts == 0 and W.stats.craftDuplicates == 0,
+        "no mixing, no stuck batches, no disallowed or repeated crafts")
 end
 
 --endregion
@@ -813,7 +889,7 @@ do
     runWorld(W, 120, nil, { plantText = PLANT_NO_BLOCK })
     check(W.reactors[R5].burnedTotal == 0 and W.reactors[R7].burnedTotal == 0,
         "locked reactors R5 and R7 don't burn while the kit is at target")
-    check(W.reactors[R6].burnedTotal > 0, "stock reactors R6 + R8 keep filling cyanite toward its cap")
+    check(W.reactors[R6].burnedTotal > 0, "stock reactors R6 + R8 keep burning for energy and surplus cyanite")
     check(next(W.stats.craftRequests) == nil, "no AE2 craft requested while everything is at target")
     check(InsaniteFactory.lastNotes()["craft cyanite_fluid"] == "at target", "status says why")
 end
@@ -1779,8 +1855,28 @@ do
     end
     local function show(list) return (list[1] or "(none)"):gsub("\n%s*", " | ") end
 
-    local e, w = InsanitePlanner.validatePlant(TEMPLATE, INSANITE_DEFAULTS, NET)
+    local e, w = InsanitePlanner.validatePlant(REPO, INSANITE_DEFAULTS, NET)
     check(#e == 0 and #w == 0, "repo insanite.conf matches the in-game network: no problems (" .. show(e) .. show(w) .. ")")
+    e, w = InsanitePlanner.validatePlant(TEMPLATE, INSANITE_DEFAULTS, NET)
+    check(#e == 0 and #w == 0, "so does the stock-pool test layout (" .. show(e) .. show(w) .. ")")
+
+    -- The repo's verderium pool (R5 + R7): "power" stays an option, half "stock" doesn't.
+    local function repoWith(mode)
+        local p = copy(REPO)
+        p.reactors[R7].rodControl = mode
+        return InsanitePlanner.validatePlant(p, INSANITE_DEFAULTS, NET)
+    end
+    e = repoWith("stock")
+    check(has(e, 'Reactors making "rossinite" disagree: R7 is "stock" but R5 is "ratio"', "same rodControl"),
+        "R7 on stock beside a ratio R5 -> refused, same pool: " .. show(e))
+    e = repoWith("power")
+    check(#e == 0, "R7 on power beside a ratio R5 -> allowed: " .. show(e))
+    -- No reactor makes cyanite there; that's fine while rawResources says ME is supplied with it.
+    local noCrops = copy(REPO)
+    noCrops.rawResources = { cyanite = false }
+    e, w = InsanitePlanner.validatePlant(noCrops, INSANITE_DEFAULTS, NET)
+    check(#e == 0 and has(w, 'Nothing here produces "cyanite"', "autocraft.blutonium"),
+        "cyanite not declared as supplied stock -> warning that nothing makes it: " .. show(w))
 
     -- What changed in this round
     e, w = check_(function(p) p.reactors[R5].inlet = false end)
@@ -1815,16 +1911,14 @@ do
     check(#e == 0, "R6 and R8 both making cyanite is fine (they form a pool)")
 
     -- Stock pool settings
-    e = check_(function(p) p.stockCaps = nil end)
-    check(#e == 1 and has(e, "stockCaps is missing", "cyanite = 4096,", "R6+R8 burn until ME holds this"),
-        "stock reactors without a cap -> ready-to-paste block: " .. show(e))
+    e, w = check_(function(p) p.stockCaps = { cyanite = 4096 } end)
+    check(#e == 0 and has(w, "stockCaps is no longer used", "delete the stockCaps block"),
+        "leftover stockCaps from an older /insanite.conf -> warning only: " .. show(w))
     e = check_(function(p) p.stockFuelFloor = nil end)
     check(#e == 1 and has(e, "stockFuelFloor is missing", "cyanite = 200000,", "R6+R8 stop while ME holds less uranium than this (ingots)"),
         "stock reactors without a fuel floor -> ready-to-paste block: " .. show(e))
     e = check_(function(p) p.stockFuelFloor.cyanite = -1 end)
     check(has(e, "stockFuelFloor.cyanite must be a number (0 or more)"), "bad fuel floor: " .. show(e))
-    e = check_(function(p) p.stockCaps.cyanite = "lots" end)
-    check(has(e, "stockCaps.cyanite must be a positive number", 'the text "lots"'), "bad cap: " .. show(e))
     e = check_(function(p) p.reactors[R8].rodControl = "ratio" end)
     check(has(e, 'Reactors making "cyanite" disagree: R6 is "stock" but R8 is "ratio"', "same rodControl"),
         "half a pool in stock mode: " .. show(e))
@@ -1833,9 +1927,6 @@ do
         "reference on a stock reactor -> warning naming a ratio one: " .. show(w))
     e = check_(function(p) p.stockMaxBurn = { cyanite = -3 } end)
     check(has(e, "stockMaxBurn.cyanite must be a positive number of mB/t"), "bad burn ceiling: " .. show(e))
-    e, w = check_(function(p) p.stockCaps.rossinite = 64000 end)
-    check(#e == 0 and has(w, 'stockCaps.rossinite is ignored: no reactor with rodControl = "stock" makes rossinite'),
-        "cap for a waste that isn't a stock pool: " .. show(w))
 
     -- Unchanged checks
     e = check_(function(p) p.bridge = nil end)

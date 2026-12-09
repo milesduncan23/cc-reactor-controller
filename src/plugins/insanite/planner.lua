@@ -4,7 +4,7 @@
 --   * batch machines (reprocessor, fluidizer) are loaded by the plugin
 --   * AE2 crafts: only liquid cyanite and liquid magentite, and only when enabled
 --   * reactors: fuel -> waste, per 1000 mB of reactant. Reactors with the same waste form one
---     pool (e.g. R6 + R8 -> cyanite) that shares that waste's production.
+--     pool (e.g. R6 + R8 -> magentite, R5 + R7 -> rossinite) that shares that waste's production.
 -- Fuel is NOT planned: the player's own ME importer refuels the reactors.
 --
 -- Ratios: computeNeeds() walks the recipe graph back from ONE kit (what an Insanite Block is
@@ -20,8 +20,8 @@
 --
 -- Reactors (locked rate): rateTargets() picks ONE plant rate (Insanite Blocks per tick) and
 -- gives every "ratio" reactor pool rate x its fuel per block, so those pools burn in exact recipe
--- ratio. "stock" pools (e.g. the uranium reactors -> cyanite) are decoupled: they fill ME with
--- their waste up to a cap from the config and are not part of the lock.
+-- ratio. "stock" pools (e.g. uranium reactors -> cyanite) are decoupled: they burn flat out for
+-- energy and surplus waste, stopping only under their fuel floor, and are not part of the lock.
 -- The rate follows how far the finished kit in ME is below target, and is capped so no pool is
 -- asked for more than it can burn: the cyanite reactors burn exactly as much as the blutonium
 -- and verderium reactors can, and vice versa. Inside a pool, the target is split evenly, except
@@ -548,9 +548,10 @@ end
 --   pools[waste]  = { label, members, cov, trim, share (mB fuel/block), capacity, capRate }
 --   reactors[id]  = { pool = waste, trim, cov, share (this member's mB fuel/block), capacity }
 -- capacities[id] = a reactor's measured max burn (mB/t), when known (see rods.lua).
--- stockState = table the caller keeps between calls (stock pools' hysteresis state).
--- Stock pools are reported in detail.stockPools[waste] = { label, members, cap, have, state,
--- fuel, reserve, maxBurn }, and their reactors in detail.reactors with mode = "stock".
+-- stockState = table the caller keeps between calls (stock pools' fuel-floor hysteresis).
+-- Stock pools are reported in detail.stockPools[waste] = { label, members, have,
+-- state ("burning" | "holding"), fuel, reserve, maxBurn }, and their reactors in detail.reactors
+-- with mode = "stock".
 Planner.FULL_BURN = 1e9 -- "as hard as it can": rods fully out
 function Planner.rateTargets(cfg, model, need, ops, stock, plantMax, capacities, stockState)
     capacities = capacities or {}
@@ -625,22 +626,17 @@ function Planner.rateTargets(cfg, model, need, ops, stock, plantMax, capacities,
         detail.pools[pool.waste] = pool
     end
 
-    -- Stock pools: decoupled from the lock. Each fills ME with its waste up to its cap
-    -- (stockCaps), burning flat out (or at stockMaxBurn for the whole pool), with hysteresis:
-    -- it stops at the cap and restarts once ME is stockTaperPct below it. It also stops while ME
-    -- holds less of its fuel than stockFuelFloor (plant config), resuming stockFuelResumePct
-    -- above it, so it can't burn through fuel you need elsewhere.
+    -- Stock pools: decoupled from the lock, for energy and surplus waste. Each burns flat out (or
+    -- at stockMaxBurn for the whole pool) however much of its waste ME already holds. It only
+    -- stops while ME holds less of its fuel than stockFuelFloor (plant config), resuming
+    -- stockFuelResumePct above it, so it can't burn through fuel you need elsewhere.
     for _, p in ipairs(model.processes) do
         if p.machine == "reactor" and p.stock then
             local ids = {}
             for _, id in ipairs(p.members) do
                 if p.rodControl[id] == "stock" then ids[#ids + 1] = id end
             end
-            local cap = (cfg.stockCaps or {})[p.output] or 0
             local have = stock[p.output] or 0
-            local restartAt = cap * (1 - (cfg.stockTaperPct or 10) / 100)
-            local state = stockState[p.output] or "filling"
-            if have >= cap then state = "at cap" elseif have <= restartAt then state = "filling" end
 
             -- Fuel floor from the plant config (stockFuelFloor): stop while ME holds less of this
             -- pool's fuel than that, resume stockFuelResumePct above it.
@@ -653,12 +649,12 @@ function Planner.rateTargets(cfg, model, need, ops, stock, plantMax, capacities,
             elseif fuelHave >= reserve * (1 + (cfg.stockFuelResumePct or 5) / 100) then
                 hold = false
             end
-            stockState[p.output], stockState[p.output .. ":fuel"] = state, hold
+            stockState[p.output .. ":fuel"] = hold
 
             local maxBurn = (cfg.stockMaxBurn or {})[p.output]
             if type(maxBurn) ~= "number" or maxBurn <= 0 then maxBurn = nil end
             local alloc = {}
-            if state == "filling" and not hold then
+            if not hold then
                 if maxBurn then
                     alloc = splitPool(maxBurn, ids, capacities)
                 else
@@ -671,8 +667,8 @@ function Planner.rateTargets(cfg, model, need, ops, stock, plantMax, capacities,
                 detail.reactors[id] = { pool = p.output, mode = "stock", trim = 1, share = share / #ids,
                     capacity = capacities[id] }
             end
-            detail.stockPools[p.output] = { waste = p.output, label = p.label, members = ids, cap = cap,
-                have = have, restartAt = restartAt, state = hold and "holding" or state, fuel = fuel,
+            detail.stockPools[p.output] = { waste = p.output, label = p.label, members = ids,
+                have = have, state = hold and "holding" or "burning", fuel = fuel,
                 reserve = reserve, maxBurn = maxBurn }
         end
     end
@@ -741,8 +737,9 @@ local MACHINE_KEYS = { "ports", "output" }
 local REACTOR_KEYS = { "fuel", "waste", "rodControl", "outlet" }
 local RETIRED_REACTOR_KEYS = { inlet = "fuel is fed by your own ME importer, not the plugin" }
 local ROD_MODES = { "ratio", "stock", "power" }
-local ROD_MODE_HELP = '"ratio" (burns at its share of the locked plant rate), "stock" (fills ME with its waste up to '
-    .. 'stockCaps, outside the lock) or "power" (stays on the core\'s energy-demand control)'
+local ROD_MODE_HELP = '"ratio" (burns at its share of the locked plant rate), "stock" (burns flat out for energy and '
+    .. 'surplus waste, outside the lock, stopping only under its stockFuelFloor) or "power" (stays on the core\'s '
+    .. 'energy-demand control)'
 
 local function q(v) return string.format("%q", tostring(v)) end
 
@@ -1190,46 +1187,10 @@ function Planner.validatePlant(plant, defaults, network)
             end
         end
     end
-    local function stockExample(waste)
-        local kind = (resources[waste] or {}).kind
-        return waste .. " = " .. (kind == "fluid" and "64000" or "4096") .. ","
-            .. (kind == "fluid" and "   (mB)" or "   (ingots)")
-    end
-    if next(stockWastes) then
-        if plant.stockCaps == nil or plant.stockCaps == false then
-            local lines = { "stockCaps is missing: how much of each \"stock\" reactor's waste to keep in ME.",
-                "Add to the top-level table:   stockCaps = {" }
-            for _, waste in ipairs(keysOf(stockWastes)) do
-                local several = stockWastes[waste]:find("+", 1, true) ~= nil
-                lines[#lines + 1] = "  " .. stockExample(waste) .. "   -- " .. stockWastes[waste]
-                    .. (several and " burn" or " burns") .. " until ME holds this"
-            end
-            lines[#lines + 1] = "},"
-            err(table.unpack(lines))
-        elseif type(plant.stockCaps) ~= "table" then
-            err("stockCaps must be a table like { cyanite = 4096 }, but it is " .. describe(plant.stockCaps) .. ".")
-        else
-            for _, waste in ipairs(keysOf(stockWastes)) do
-                local v = plant.stockCaps[waste]
-                if v == nil then
-                    local several = stockWastes[waste]:find("+", 1, true) ~= nil
-                    err("stockCaps." .. waste .. " is missing: how much " .. waste .. " " .. stockWastes[waste]
-                        .. (several and " keep" or " keeps") .. " in ME ("
-                        .. (several and "they burn" or "it burns") .. " until ME holds this, then stop" .. (several and "" or "s") .. ").",
-                        "Add inside stockCaps:   " .. stockExample(waste))
-                elseif type(v) ~= "number" or v <= 0 then
-                    err("stockCaps." .. waste .. " must be a positive number, but it is " .. describe(v) .. ".")
-                end
-            end
-            for _, waste in ipairs(keysOf(plant.stockCaps)) do
-                if not stockWastes[waste] then
-                    warn("stockCaps." .. tostring(waste) .. " is ignored: no reactor with rodControl = \"stock\" makes "
-                        .. tostring(waste) .. "." .. didYouMean(tostring(waste), keysOf(stockWastes)))
-                end
-            end
-        end
-    elseif type(plant.stockCaps) == "table" and next(plant.stockCaps) then
-        warn("stockCaps is ignored: no reactor has rodControl = \"stock\".")
+    -- Retired: stock pools used to stop once ME held stockCaps of their waste.
+    if plant.stockCaps ~= nil and plant.stockCaps ~= false then
+        warn("stockCaps is no longer used: \"stock\" reactors never stop because their waste piles up in ME, "
+            .. "only while ME holds less of their fuel than stockFuelFloor. You can delete the stockCaps block.")
     end
 
     -- Fuel floor per stock pool: it stops while ME holds less of its fuel than this.
@@ -1414,9 +1375,15 @@ function Planner.validatePlant(plant, defaults, network)
     for fuel, wastes in pairs(defaults.reactions or {}) do
         for _, w in ipairs(wastes) do wasteFuel[w] = fuel end
     end
+    -- rawResources: declared as supplied ME stock (cyanite from MA crops), so no producer is fine.
+    local supplied = {}
+    for res, on in pairs(defaults.rawResources or {}) do supplied[res] = on == true end
+    if type(plant.rawResources) == "table" then
+        for res, on in pairs(plant.rawResources) do supplied[res] = on == true end
+    end
     for _, res in ipairs(keysOf(usedBy)) do
         local producible = wasteFuel[res] or Planner.ALLOWED_CRAFTS[res]
-        if producible and not madeBy[res] then
+        if producible and not madeBy[res] and not supplied[res] then
             local ways = {}
             if wasteFuel[res] then
                 local kind = (resources[res] or {}).kind
